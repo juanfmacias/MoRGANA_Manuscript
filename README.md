@@ -4,41 +4,97 @@ Analysis code for:
 
 Macias-Velasco JF, Belter EA, Tekkey N, Tomlinson C, Albracht DC, Garza JE, Li D, Stitziel NO, Human Pangenome Reference Consortium, Wang T. *Modeling reference-induced alignment distortion across human populations.* (submitted)
 
-The read transport graphs were built with [MoRGANA](https://github.com/juanfmacias/MoRGANA), and the distortion metrics and transport motifs were computed from them with [GOSSAMER](https://github.com/juanfmacias/GOSSAMER). This repository holds the scripts that go from those outputs to the numbers in the paper. Plotting code is not included.
+The read transport graphs were built with [MoRGANA](https://github.com/juanfmacias/MoRGANA), and the distortion metrics and transport motifs were computed from them with [GOSSAMER](https://github.com/juanfmacias/GOSSAMER). This repository holds the scripts that take those outputs to the results in the paper. Plotting code is not included.
 
 ## Layout
 
 ```
-scripts/        analysis scripts, one task each
-jobs/           the Slurm jobs that ran them
+scripts/        the analysis scripts
+jobs/           the Slurm jobs that ran them, with the arguments used
   root/            per-haplotype metrics, annotation tables, gene improvement
   hg002/           HG002 variant calling against the GIAB benchmark
   hg002_bin_sweep/ HG002 at 250 bp intervals and the tolerance sweep
   hprc_r2_lattice/ the 464-haplotype HPRC release 2 cohort
-region_reads/   per-read re-simulation of a single locus (SORD)
+region_reads/   per-read re-simulation of a single locus
 ```
 
-## Requirements
+Each script describes its inputs, outputs and arguments in the comment block at its top. The matching job in `jobs/` shows exactly how it was called for the paper.
 
-Python 3.8 with polars 1.8.2 and numpy 1.24.4, and MoRGANA and GOSSAMER installed (v0.1.0 of each). The HG002 benchmark comparison uses RTG Tools vcfeval. Versions of every tool and data set are listed in Supplementary Table 5.
+## Setup
 
-The jobs were written for our cluster. Paths to inputs, references and outputs are set at the top of each script and will need to be changed before they run anywhere else.
+```
+python3.8 -m venv env
+source env/bin/activate
+pip install "polars==1.8.2" "numpy==1.24.4" pyarrow
+pip install ./MoRGANA ./GOSSAMER        # clones of the two repositories above
+```
 
-## From graphs to results
+The HG002 comparison also needs RTG Tools (vcfeval) and bcftools. Versions of every tool and data set used are in Supplementary Table 5.
 
-**Per haplotype.** `process_donor.py` runs GOSSAMER on one haplotype's combined graph and writes the metrics and motifs for every donor and reference interval (`jobs/hprc_r2_lattice/run_s1.sbatch`). `features_all_donors.py` and `per_element_all_donors.py` then attach them to genes, cCREs, repeats, CpG islands and the GIAB stratifications (`run_s2.sbatch`). `bin_annotation_table.py` builds the annotation table for the GRCh38 1 kb intervals once, and `make_cpg_island_bed.py` prepares the CpG island track.
+The jobs were written for our cluster. Each one sets its paths in a few variables at the top (`ENV`, the Python environment; `D` or `OUT`, the output directory; and the input files). Change those before running anything.
 
-**Cohort.** `run_s3.sbatch` combines the motif tables of all haplotypes into per-interval recurrence with `gossamer cohort`, one chromosome at a time.
+## Running the analysis
 
-**HG002 and variant calling** (Figs. 2 to 4). `hg002_variants.py` and `hg002_variant_strata.py` place the GIAB v5.0q truth variants in the distortion metrics. `hg002_vcfeval_bins.py`, `hg002_vcfeval_variants.py` and `hg002_vcfeval_haplotypes.py` join the vcfeval true positives, false positives and false negatives to them, per interval, per variant and per haplotype (`jobs/hg002/`). `attraction_split.py` and `attraction_definitional_join.py` separate attraction from cross-chromosome reads and attraction at intervals with no syntenic source. `bin_sweep_trends.py`, `tol_bins_sweep.py` and `propagate_bins.py` cover the 250 bp intervals and the accepted-destination tolerance.
+Below, `GRAPHS` is the directory of combined MoRGANA graphs, one per haplotype, and `OUT` is where results go. `ASM` is a haplotype name, such as `HG002_mat`.
 
-**Rescue by the donor's own assembly** (Fig. 5). `gene_improvement.py` computes improvement per gene and haplotype, and `gene_improvement_cohort.py` summarizes it across haplotypes.
+**1. Metrics and motifs for each haplotype.** This runs GOSSAMER on one haplotype and writes its metrics and motifs for every donor and reference interval.
 
-**Local ancestry and D_ST** (Fig. 6). `pclai_prepare.py` joins each haplotype's reference-interval metrics to its pCLAI local-ancestry cluster. `pclai_dst.py` computes D_ST per interval, and `pclai_dst_null.py` the permutation null. `dst_null_runs.py` and `dst_hits_genes.py` list the significant runs and the genes under them. `fig6_block_permutation.py` runs the block permutation test for feature classes. `pclai_pct_by_cluster.py` gives the fraction of haplotypes distorted in each cluster. The remaining `pclai_*` scripts are checks run before replacing a table.
+```
+python scripts/process_donor.py $ASM $GRAPHS 1000 $OUT
+```
 
-**Disease loci** (Fig. 7). `clinvar_intersect.py`, `clinvar_landscape.py`, `clinvar_other_class.py`, `clinvar_at_bin.py` and `clinvar_fine_x_dst.py` place ClinVar records against D_ST and recurrence. `omim_intersect.py`, `ccre_gene_omim.py`, `dst_clinvar_network.py`, `dst_clinvar_network_views.py` and `dst_clinvar_omim_cases.py` link intervals to genes, cCREs and OMIM. `gene_clinvar_lookup.py` does the same for a single gene. `dbsnp_intersect.py` gives the dbSNP density.
+Run it once per haplotype (`jobs/hprc_r2_lattice/run_s1.sbatch` runs all 464 as an array).
 
-**SORD** (Fig. 8). The `region_*` scripts follow one locus across all haplotypes: the read transport subgraph (`region_subgraph_*`), what each assembly carries at the locus and its paralogue (`region_paralogy_*`), the paralogous sequence variants (`region_psv_*`), MAPQ by interval, and the same reads against two references. `region_reads/` re-simulates the reads of one locus per haplotype, and `region_reads_score.py` and `region_reads_import_score.py` score them in both directions. `sord_tract_sites.py` and `variant_paralog_windows.py` give the sites shown in Fig. 8.
+**2. Annotations.** `bin_annotation_table.py` builds, once, the table of GENCODE, cCRE, RepeatMasker, CpG island and GIAB annotations for each GRCh38 1 kb interval (`jobs/root/bin_annotation_table.sbatch`). Then, per haplotype:
+
+```
+python scripts/features_all_donors.py $ASM $OUT 1000
+python scripts/per_element_all_donors.py $ASM $OUT 1000
+```
+
+**3. Recurrence across haplotypes.**
+
+```
+gossamer cohort $OUT/*.motifs.parquet -o $OUT/cohort_recurrence.parquet
+```
+
+**4. Local ancestry and D_ST.** Join each haplotype's reference intervals to its pCLAI local-ancestry calls, compute D_ST, and run the permutation test:
+
+```
+python scripts/pclai_prepare.py $OUT $ASM $ASM.pclai.bed $OUT/pclai      # per haplotype
+python scripts/pclai_dst.py $OUT/pclai $OUT/analysis/cohort.dst_is_distorted.parquet --metric is_distorted
+python scripts/pclai_dst_null.py $OUT/pclai $OUT/analysis/cohort.dst_is_distorted.parquet \
+    $OUT/analysis/null/cohort.dst_null.is_distorted \
+    --metric is_distorted --quantity value --reps 100 --seed 12345 --sample-cap 25000
+python scripts/dst_null_runs.py $OUT/analysis/null/cohort.dst_null.is_distorted.parquet \
+    $OUT/analysis/cohort.dst_is_distorted.parquet $OUT/analysis/null/explore/hits.is_distorted --q 0.05
+```
+
+`pclai_pct_by_cluster.py` gives the fraction of haplotypes distorted in each cluster. `fig6_block_permutation.py` runs the block permutation test for feature classes.
+
+**5. Rescue by the donor's own assembly.**
+
+```
+python scripts/gene_improvement.py $ASM $GRAPHS $OUT/analysis       # per haplotype
+python scripts/gene_improvement_cohort.py $OUT/analysis
+```
+
+**6. Disease loci.** With the ClinVar GRCh38 VCF:
+
+```
+python scripts/clinvar_intersect.py clinvar.vcf.gz $OUT/analysis $OUT/analysis/clinvar --q 0.05
+python scripts/clinvar_landscape.py $OUT
+```
+
+`omim_intersect.py`, `ccre_gene_omim.py` and the `dst_clinvar_*` scripts link intervals to genes, cCREs and OMIM. `gene_clinvar_lookup.py <GENE>` reports one gene interval by interval.
+
+**7. HG002 and variant calling.** `hg002_variants.py` and `hg002_variant_strata.py` place the GIAB v5.0q truth variants in the metrics. Run vcfeval on the DeepVariant calls against the benchmark (`jobs/hg002/vcfeval_hiseqx_v5.0q.sbatch`), then join the true positives, false positives and false negatives to the metrics with `hg002_vcfeval_bins.py`, `hg002_vcfeval_variants.py` and `hg002_vcfeval_haplotypes.py`. The 250 bp intervals and the accepted-destination tolerance are in `jobs/hg002_bin_sweep/`.
+
+**8. A single locus (SORD).** The `region_*` scripts follow one locus and its paralogue across every haplotype: the read transport subgraph, what each assembly carries there, the paralogous sequence variants and MAPQ by interval. Each has a job in `jobs/hprc_r2_lattice/` with the region used. `region_reads/` re-simulates the reads of the locus, and `region_reads_score.py` and `region_reads_import_score.py` score them.
+
+## Checks
+
+Scripts named `*_verify.py`, `*_compare*.py`, `*_check*.py` and `pclai_key_consistency.py` are checks run before a result table was replaced. They are not needed to reproduce the results.
 
 ## Data
 
